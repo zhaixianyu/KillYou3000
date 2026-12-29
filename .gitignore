@@ -1,0 +1,19 @@
+## C# / .NET
+bin/
+obj/
+*.user
+*.suo
+.vs/
+
+## IDE
+.idea/
+*.DotSettings.user
+
+## tModLoader
+build/
+*.tmod
+
+## 本地备份 / 临时文件
+*.bak
+*.legacy
+*.old

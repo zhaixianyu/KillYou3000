@@ -1,35 +1,75 @@
 using System;
+using KillYou3000.Buffs;
+using KillYou3000.Common;
+using KillYou3000.Common.Summoning;
+using KillYou3000.Items.weapon;
 using Microsoft.Xna.Framework;
 using Terraria;
-using Terraria.Audio;
 using Terraria.ID;
 using Terraria.ModLoader;
-using KillYou3000.Buffs;
 
 namespace KillYou3000.Projectiles;
 
 public class BlinkBladeMinion : ModProjectile
 {
     // ============ 可调参数 ============
-    private const float AttackRange = 1000f;      // 索敌范围：62.5 格（与泰拉棱镜一致）
-    private const float AbandonRange = 10f;     // 目标离玩家超过此距离则放弃
-    private const int AttackCooldown = 10;        // 攻击冷却：100 tick ≈ 1.67 秒
-    // 爆炸范围半径由 ai[2] 从武器传入（BlinkBlade.Shoot 写入），默认 130f（约 8 格）
-    private ref float ExplosionRadiusConfig => ref Projectile.ai[2];
-    private float ExplosionRadius => ExplosionRadiusConfig > 0 ? ExplosionRadiusConfig : 130f;
-    private const float HoverHeight = 90f;        // 悬浮高度（玩家头顶上方像素）
-    private const float HoverSpread = 26f;        // 多把剑之间的水平间距
+    /// <summary>索敌范围：1000 像素 = 62.5 格（与泰拉棱镜一致）。</summary>
+    private const float AttackRange = 1000f;
+
+    /// <summary>贴身优先半径：300 像素 = 18.75 格。这个范围内最近的敌人会抢在普通索敌之前被攻击。</summary>
+    private const float CloseRange = 300f;
+
+    /// <summary>两次攻击之间的间隔（tick）。10 tick ≈ 0.17 秒；想降低攻速把它调大即可。</summary>
+    private const int AttackCooldown = 10;
+
+    private const float HoverHeight = 90f;  // 悬浮高度（玩家头顶上方像素）
+    private const float HoverSpread = 26f;  // 多把剑之间的水平间距
     // ===================================
 
-    private ref float TargetIndex => ref Projectile.ai[1];    // 当前锁定目标的 whoAmI
-    private ref float Cooldown => ref Projectile.localAI[0];  // 攻击冷却倒计时
-    private ref float Initialized => ref Projectile.localAI[1];// 初始化标志（用于设置错峰冷却）
+    /// <summary>爆炸半径，由武器通过 ai[2] 传入（BlinkBlade.Shoot），默认 130f ≈ 8 格。</summary>
+    private float ExplosionRadius
+    {
+        get
+        {
+            if (Projectile.ai[2] > 0f)
+                return ModLimits.ClampFinite(Projectile.ai[2], ModLimits.MinExplosionRadius, ModLimits.MaxExplosionRadius);
+
+            if (SummonProvenance.TryGet(Projectile, out SummonProvenance provenance)
+                && provenance.TryGetBlinkBlade(out BlinkBlade blade))
+                return ModLimits.ClampFinite(blade.explosionRadius, ModLimits.MinExplosionRadius, ModLimits.MaxExplosionRadius);
+
+            return 130f;
+        }
+    }
+
+    /// <summary>召唤瞬间写入 ai[0] 的成长加成快照，仅在找不到武器时作兜底。</summary>
+    private float BonusDamage => Projectile.ai[0];
+
+    /// <summary>当前锁定的目标（ai[1]）。-1 表示还没有目标。</summary>
+    private ref float TargetIndex => ref Projectile.ai[1];
+
+    private ref float Cooldown => ref Projectile.localAI[0];    // 攻击冷却倒计时
+    private ref float Initialized => ref Projectile.localAI[1]; // 初始化标志（用于设置错峰冷却）
 
     public override void SetStaticDefaults()
     {
-        Main.projFrames[Type] = 1;
         ProjectileID.Sets.MinionTargettingFeature[Type] = true; // 支持右键锁定
+
+        // 必须登记为"宠物/仆从"，否则 Player.ItemCheck 里那层判断
+        //   (ProjectileID.Sets.LightPet[item.shoot] || Main.projPet[item.shoot])
+        // 不成立，Player.FreeUpPetsAndMinions() 根本不会被调用 ——
+        // 表现就是拿着这把武器召唤时顶不掉雀杖/史莱姆法杖。
+        Main.projPet[Type] = true;
+
+        // 允许被别的召唤法杖替换。
+        // 注意不要加 ProjectileID.Sets.MinionCannotBeFreed：
+        // 一旦加上，FreeUpPetsAndMinions 的释放循环会跳过棱晶、腾不出位置，
+        // 结果是别的法杖召唤失败（它的 buff 闪一下就消失），
+        // 反过来也说明"棱晶不可释放"和"棱晶能被替换"无法同时成立。
+        ProjectileID.Sets.MinionSacrificable[Type] = true;
     }
+
+    public override bool MinionContactDamage() => true;
 
     public override void SetDefaults()
     {
@@ -50,227 +90,283 @@ public class BlinkBladeMinion : ModProjectile
 
     public override void AI()
     {
-        Player player = Main.player[Projectile.owner];
-        if (!player.active || player.dead)
+        SummonWielder wielder = SummonProvenance.GetWielder(Projectile);
+        if (wielder == null || !wielder.IsValid)
         {
-            player.ClearBuff(ModContent.BuffType<BlinkBladeBuff>());
+            if (Projectile.owner >= 0 && Projectile.owner < Main.maxPlayers)
+            {
+                Player ownerPlayer = Main.player[Projectile.owner];
+                if (ownerPlayer != null)
+                    ownerPlayer.ClearBuff(ModContent.BuffType<BlinkBladeBuff>());
+            }
             return;
         }
-        if (player.HasBuff<BlinkBladeBuff>())
+
+        // 成长加成必须是"实时"的：优先从来源链里的武器实例读取；
+        // 找不到时再向持有者要它的棱刃，最后才退回召唤快照 ai[0]。
+        // 引擎每帧都会用 originalDamage 重算 Projectile.damage，所以这里加一次不会累积。
+        int bonusDamage = GetLiveBonusDamage(wielder);
+        if (bonusDamage > 0)
+            Projectile.damage += bonusDamage;
+
+        if (wielder.TryGetPlayer(out Player buffPlayer) && buffPlayer.HasBuff<BlinkBladeBuff>())
             Projectile.timeLeft = 2;
+        else if (!wielder.IsNetworkPlayer(out _))
+            Projectile.timeLeft = 2; // 非 Player 持有者（NPC/代理）没有玩家 buff，随持有者存活而存在
 
         // 统计同类仆从数量，确定本剑在剑阵中的序号（用于环阵排列与错峰攻击）
         int index = 0, count = 0;
         for (int i = 0; i < Main.maxProjectiles; i++)
         {
-            Projectile p = Main.projectile[i];
-            if (p.active && p.owner == Projectile.owner && p.type == Projectile.type)
-            {
-                if (i < Projectile.whoAmI)
-                    index++;
-                count++;
-            }
+            Projectile other = Main.projectile[i];
+            if (!other.active || other.type != Projectile.type) continue;
+
+            SummonWielder otherWielder = SummonProvenance.GetWielder(other);
+            if (otherWielder == null || !wielder.SameEntity(otherWielder)) continue;
+
+            if (i < Projectile.whoAmI) index++;
+            count++;
         }
 
-        // 首次运行：按序号设置错峰冷却（多把剑轮流出击，像泰拉棱镜）
+        // 首次运行：按序号设置错峰冷却（多把剑轮流出击）
         if (Initialized == 0f)
         {
             Initialized = 1f;
+            TargetIndex = -1f;
             Cooldown = index * (AttackCooldown / Math.Max(count, 1));
         }
 
         Cooldown -= 1f;
 
-        // ===== 攻击冷却结束：检查目标，死亡则立即锁定新目标攻击 =====
+        // ===== 攻击冷却结束：重新判定目标 =====
+        // 优先级：右键标记 → 300 像素内最近的敌人 → 保持当前目标 → 索敌范围内最近的敌人。
+        // 也就是说 300 像素外一旦咬住，就会一直打它，直到目标死亡/跑出索敌范围、
+        // 有敌人进入 300 像素、或者玩家改锁其他目标。
         if (Cooldown <= 0f)
         {
-            NPC target = (TargetIndex >= 0 && TargetIndex < Main.maxNPCs) ? Main.npc[(int)TargetIndex] : null;
-            bool targetInvalid = target == null 
-                || target.Distance(player.Center) > AbandonRange 
-                || !target.active || target.life <= 0
-                || !target.CanBeChasedBy(this);
-
-            if (targetInvalid)
+            NPC target = FindTarget(wielder);
+            if (target != null)
             {
-                // 原目标死亡/失效 → 立即重新索敌并发动攻击
-                target = FindTarget(player);
-                if (target != null)
-                {
-                    TargetIndex = target.whoAmI;
-                    TeleportAttack(target);
-                    return;
-                }
-            }
-            else
-            {
-                // 目标存活 → 继续攻击当前目标
+                TargetIndex = target.whoAmI;
                 TeleportAttack(target);
                 return;
             }
         }
 
-        // ===== 待机：星辰细胞式悬浮头顶 =====
-        IdleHoverAbovePlayer(player, index, count);
+        IdleHoverAboveWielder(wielder, index, count);
     }
 
-    // 星辰细胞式待机：悬浮在玩家头顶上方，多把剑水平排开，轻微上下浮动
-    private void IdleHoverAbovePlayer(Player player, int index, int count)
+    /// <summary>星辰细胞式待机：悬浮在持有者上方，多把剑水平排开，轻微上下浮动。</summary>
+    private void IdleHoverAboveWielder(SummonWielder wielder, int index, int count)
     {
-        // 以玩家为中心，多把剑水平排开
         float spread = (index - (count - 1) * 0.5f) * HoverSpread;
-        // 呼吸式悬浮：上下浮动 + 左右轻摆（正弦平滑，多把剑相位错开，灵动但不晃）
         float bob = (float)Math.Sin(Main.GlobalTimeWrappedHourly * 1.3f + index * 1.1f) * 8f;
         float sway = (float)Math.Sin(Main.GlobalTimeWrappedHourly * 0.9f + index * 2.3f) * 6f;
-        Vector2 desiredCenter = player.Center + new Vector2(spread + sway, -HoverHeight + bob);
+        Vector2 desiredCenter = wielder.Center + new Vector2(spread + sway, -HoverHeight + bob);
 
-        // 连续比例速度追赶：距离越近速度越小，自然减速归位，无阈值跳变（消除震荡抖动）
+        // 连续比例速度追赶：距离越近速度越小，自然减速归位，无阈值跳变
         Vector2 toDesired = desiredCenter - Projectile.Center;
         float distance = toDesired.Length();
         float speed = Math.Min(distance * 0.2f, 24f);
+
         Projectile.velocity = toDesired.SafeNormalize(Vector2.Zero) * speed;
-        if (distance < 1f)
-            Projectile.velocity = Vector2.Zero;
+        if (distance < 1f) Projectile.velocity = Vector2.Zero;
         Projectile.Center += Projectile.velocity;
 
-        // 悬浮时剑尖朝上竖直，水平移动时轻微倾斜（Lerp 平滑过渡，倾斜幅度减小）
+        // 悬浮时剑尖朝上竖直，水平移动时轻微倾斜
         float targetRotation = Projectile.velocity.X * 0.004f;
         Projectile.rotation = MathHelper.Lerp(Projectile.rotation, targetRotation, 0.06f);
 
         // 彩虹尘埃拖尾 + 光照（棱镜主题）
         if (Main.rand.NextBool(3))
         {
-            Color c = Main.hslToRgb((Main.GlobalTimeWrappedHourly * 0.15f + index * 0.1f) % 1f, 1f, 0.6f);
-            Dust d = Dust.NewDustDirect(Projectile.position, Projectile.width, Projectile.height, DustID.RainbowRod);
-            d.velocity = Projectile.velocity * 0.3f;
-            d.noGravity = true;
-            d.color = c;
+            Color color = Main.hslToRgb((Main.GlobalTimeWrappedHourly * 0.15f + index * 0.1f) % 1f, 1f, 0.6f);
+            Dust dust = Dust.NewDustDirect(Projectile.position, Projectile.width, Projectile.height, DustID.RainbowRod);
+            dust.velocity = Projectile.velocity * 0.3f;
+            dust.noGravity = true;
+            dust.color = color;
         }
+
         Lighting.AddLight(Projectile.Center, new Vector3(0.6f, 0.4f, 0.8f));
     }
 
-    // 索敌：优先玩家右键锁定的目标，否则取范围内最近敌人
-    private NPC FindTarget(Player player)
+    /// <summary>
+    /// 索敌优先级：右键标记的目标 → 持有者 300 像素内的敌人（取最近）→ 保持当前目标 → 索敌范围内最近的敌人。
+    /// </summary>
+    private NPC FindTarget(SummonWielder wielder)
     {
-        if (player.HasMinionAttackTargetNPC)
+        // 1) 玩家右键标记的目标最优先（非 Player 持有者没有这个交互）
+        if (wielder.TryGetPlayer(out Player player) && player.HasMinionAttackTargetNPC)
         {
             NPC locked = Main.npc[player.MinionAttackTargetNPC];
-            if (locked.active && locked.CanBeChasedBy(this) && locked.Distance(player.Center) <= AttackRange)
+            if (locked.active && locked.CanBeChasedBy(this) && locked.Distance(wielder.Center) <= AttackRange)
                 return locked;
         }
 
-        NPC result = null;
-        float bestDistance = AttackRange;
+        Vector2 center = wielder.Center;
+
+        NPC closest = null;          // 2) 贴身（300 像素内）最近的一只
+        float closestDistance = CloseRange;
+
+        NPC nearest = null;          // 4) 兜底：索敌范围内最近的一只
+        float nearestDistance = AttackRange;
+
         for (int i = 0; i < Main.maxNPCs; i++)
         {
             NPC npc = Main.npc[i];
-            if (!npc.active || !npc.CanBeChasedBy(this))
-                continue;
-            float d = npc.Distance(player.Center);
-            if (d <= bestDistance)
+            if (!npc.active || !npc.CanBeChasedBy(this)) continue;
+
+            float distance = npc.Distance(center);
+
+            if (distance <= closestDistance)
             {
-                bestDistance = d;
-                result = npc;
+                closestDistance = distance;
+                closest = npc;
+            }
+
+            if (distance <= nearestDistance)
+            {
+                nearestDistance = distance;
+                nearest = npc;
             }
         }
-        return result;
+
+        if (closest != null) return closest;
+
+        // 3) 300 像素外：保持当前目标，不会因为旁边出现别的敌人就换
+        NPC current = GetLockedTarget(wielder);
+        if (current != null) return current;
+
+        return nearest;
     }
 
-    // 传送攻击：原位消散 → 瞬移到目标位置 → 爆炸范围伤害 → 进入冷却
+    /// <summary>
+    /// 取出当前锁定的目标。
+    /// 目标死亡、不可追逐、或跑出索敌范围时返回 null（这三种情况才会放弃它）。
+    /// </summary>
+    private NPC GetLockedTarget(SummonWielder wielder)
+    {
+        int index = (int)TargetIndex;
+        if (index < 0 || index >= Main.maxNPCs) return null;
+
+        NPC npc = Main.npc[index];
+        if (npc == null || !npc.active || npc.life <= 0) return null;
+        if (!npc.CanBeChasedBy(this)) return null;
+        if (npc.Distance(wielder.Center) > AttackRange) return null;
+
+        return npc;
+    }
+
+    /// <summary>
+    /// 读取召唤武器的**当前**成长加成。
+    /// 优先用来源链里的武器实例，其次向持有者查找棱刃，最后退回召唤快照 ai[0]。
+    /// </summary>
+    private int GetLiveBonusDamage(SummonWielder wielder)
+    {
+        if (SummonProvenance.TryGet(Projectile, out SummonProvenance provenance)
+            && provenance.TryGetBlinkBlade(out BlinkBlade provenanceBlade))
+            return provenanceBlade.bonusDamage;
+
+        if (wielder.TryFindBlinkBlade(out BlinkBlade wielderBlade))
+            return wielderBlade.bonusDamage;
+
+        return (int)Projectile.ai[0];
+    }
+
+    /// <summary>传送攻击：原位消散 → 瞬移到目标位置 → 范围爆炸 → 进入冷却。</summary>
     private void TeleportAttack(NPC target)
     {
-        // 原位消散特效（仅单机/客户端播放，服务器无 UI）
         if (Main.netMode != NetmodeID.Server)
             SpawnFadeDust(Projectile.Center);
 
-        // 直接传送到目标位置
         Projectile.Center = target.Center;
         Projectile.velocity = Vector2.Zero;
         Projectile.netUpdate = true; // 同步位置到各客户端
 
-        // 爆炸：特效 + 范围伤害
         Explode(Projectile.Center);
 
-        // 开始冷却（带错峰，多把剑轮流攻击）
         Cooldown = AttackCooldown;
     }
 
-    // 水波扩散特效 + 正式范围伤害：特效所有端播放，伤害由爆炸子弹幕经 vanilla 碰撞管线结算
+    /// <summary>水波扩散特效 + 范围伤害。</summary>
     private void Explode(Vector2 center)
     {
-        // ===== 视觉特效：仅单机/客户端播放（服务器无 UI，播放无效）=====
-        // 注意：多人下客户端与服务器各自独立模拟召唤物 AI，客户端会自行播放本特效，
-        // 伤害则由服务器生成的爆炸弹幕裁决后再同步回客户端。
+        // ===== 视觉特效：仅单机/客户端播放（服务器无 UI）=====
         if (Main.netMode != NetmodeID.Server)
+            SpawnExplosionDust(center);
+
+        // ===== 范围伤害：单机/服务器生成爆炸弹幕，客户端不生成，避免多人重复结算 =====
+        if (Main.netMode == NetmodeID.MultiplayerClient) return;
+
+        Projectile.NewProjectileDirect(
+            Projectile.GetSource_FromThis(),
+            center,
+            Vector2.Zero,
+            ModContent.ProjectileType<BlinkBladeExplosion>(),
+            Projectile.damage,
+            Projectile.knockBack,
+            Projectile.owner,
+            ai0: ExplosionRadius);
+    }
+
+    private void SpawnExplosionDust(Vector2 center)
+    {
+        // 从配置半径计算缩放比例（基准 130f ≈ 8 格）
+        float radiusScale = ExplosionRadius / 130f;
+
+        // 三层同心半透明水环，从内向外扩散
+        for (int ring = 0; ring < 3; ring++)
         {
-            // 水声（替代爆炸声）
-            SoundEngine.PlaySound(SoundID.Splash, center);
+            float startRadius = (16f + ring * 28f) * radiusScale;
+            int ringCount = 16 + ring * 4;            // 每圈尘埃数
+            int ringAlpha = 60 + ring * 20;           // 半透明程度
+            float ringScale = (1.1f + ring * 0.15f) * radiusScale;
 
-            // 从配置半径计算缩放比例（基准 130f ≈ 8格）
-            float radiusScale = ExplosionRadius / 130f;
-
-            // ===== 水波涟漪：三层同心半透明水环，从内向外扩散 =====
-            for (int ring = 0; ring < 3; ring++)
+            for (int i = 0; i < ringCount; i++)
             {
-                float startRadius = (16f + ring * 28f) * radiusScale;      // 每圈初始半径
-                int ringCount = 22 + ring * 6;             // 每圈尘埃数（外圈更密）
-                int ringAlpha = 60 + ring * 20;            // 半透明程度（外圈更透）
-                float ringScale = (1.1f + ring * 0.15f) * radiusScale;
-                for (int i = 0; i < ringCount; i++)
-                {
-                    float angle = MathHelper.TwoPi * i / ringCount;
-                    Vector2 dir = new Vector2((float)Math.Cos(angle), (float)Math.Sin(angle));
-                    Dust d = Dust.NewDustPerfect(
-                        center + dir * startRadius,
-                        DustID.Water,
-                        dir * (2f + ring * 1.6f) * radiusScale,   // 径向向外扩散，形成水波扩散感
-                        ringAlpha,                  // alpha 半透明
-                        new Color(140, 210, 255, 128),
-                        ringScale);
-                    d.noGravity = true;
-                }
-            }
+                float angle = MathHelper.TwoPi * i / ringCount;
+                Vector2 direction = new((float)Math.Cos(angle), (float)Math.Sin(angle));
 
-            // 中心水花：半透明水滴向四周溅开
-            for (int i = 0; i < 12; i++)
-            {
-                Vector2 dir = Vector2.UnitX.RotatedByRandom(MathHelper.TwoPi);
-                Dust d = Dust.NewDustPerfect(
-                    center + dir * Main.rand.NextFloat(0f, 18f * radiusScale),
+                Dust dust = Dust.NewDustPerfect(
+                    center + direction * startRadius,
                     DustID.Water,
-                    dir * Main.rand.NextFloat(2f, 6f) * radiusScale,
-                    100,
-                    new Color(180, 230, 255, 140),
-                    1.3f * radiusScale);
-                d.noGravity = true;
+                    direction * (2f + ring * 1.6f) * radiusScale, // 径向向外扩散，形成水波感
+                    ringAlpha,
+                    new Color(140, 210, 255, 128),
+                    ringScale);
+
+                dust.noGravity = true;
             }
         }
 
-        // ===== 范围伤害：生成爆炸弹幕，手动遍历 NPC 施加伤害 =====
-        // BlinkBladeExplosion 在 AI 中手动遍历范围内 NPC 并调用 StrikeNPC，
-        // 不依赖 vanilla 爆炸/碰撞管线，确保不伤害玩家。
-        // 单机/服务器生成（NewProjectile 自动同步到客户端），客户端不生成，避免多人重复结算。
-        if (Main.netMode != NetmodeID.MultiplayerClient)
+        // 中心水花
+        for (int i = 0; i < 8; i++)
         {
-            Projectile.NewProjectileDirect(
-                Projectile.GetSource_FromThis(),
-                center,
-                Vector2.Zero,
-                ModContent.ProjectileType<BlinkBladeExplosion>(),
-                Projectile.damage,
-                Projectile.knockBack,
-                Projectile.owner,
-                ai0: ExplosionRadius);
+            Vector2 direction = Vector2.UnitX.RotatedByRandom(MathHelper.TwoPi);
+
+            Dust dust = Dust.NewDustPerfect(
+                center + direction * Main.rand.NextFloat(0f, 18f * radiusScale),
+                DustID.Water,
+                direction * Main.rand.NextFloat(2f, 6f) * radiusScale,
+                100,
+                new Color(180, 230, 255, 140),
+                1.3f * radiusScale);
+
+            dust.noGravity = true;
         }
     }
 
-    // 传送前的消散尘埃
-    private void SpawnFadeDust(Vector2 pos)
+    /// <summary>传送前的消散尘埃</summary>
+    private void SpawnFadeDust(Vector2 position)
     {
-        for (int i = 0; i < 12; i++)
+        for (int i = 0; i < 10; i++)
         {
-            Vector2 dir = Vector2.UnitX.RotatedByRandom(MathHelper.TwoPi);
-            Dust d = Dust.NewDustPerfect(pos, DustID.MagicMirror, dir * Main.rand.NextFloat(1f, 4f), 0, default, 1.2f);
-            d.noGravity = true;
+            Vector2 direction = Vector2.UnitX.RotatedByRandom(MathHelper.TwoPi);
+
+            Dust dust = Dust.NewDustPerfect(
+                position, DustID.MagicMirror, direction * Main.rand.NextFloat(1f, 4f), 0, default, 1.2f);
+
+            dust.noGravity = true;
         }
     }
 }

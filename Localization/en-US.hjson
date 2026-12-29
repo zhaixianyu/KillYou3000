@@ -2,18 +2,35 @@ Mods: {
 	KillYou3000: {
 		Items: {
 			LifePercentAccessory: {
-				Tooltip: ""
 				DisplayName: Life Percent Accessory
+				Tooltip:
+					'''
+					[c/55FF55:You take at most 1000 damage]
+					[c/55FF55:Fatal damage is reduced to 1000 HP loss]
+					[c/88CCFF:Barrier absorbs up to 20% of max HP as damage and regenerates 5% per second]
+					[c/88CCFF:Barrier: {b0}/{b1}]
+					Gain 1 minion slot per 1000 max life bonus
+					[c/FF5555:Attacks deal {n0}% of target's max HP as true damage, reduced to {n1}% for bosses]
+					[c/55FF55:Each hit restores {n2}% of missing HP]
+					Every {n3} kills, gain 1% (min 1) max life
+					[c/AAAAFF:Kill Progress]: {0}/{n3}
+					[c/55FF55:Life Bonus]: +{1}
+					Max life growth: {2}
+					[c/AAAAAA:Middle click toggles growth, Shift+Middle click toggles minion glow, Ctrl+Middle click opens the config panel]
+					'''
 			}
 
 			ProgressiveFishingRod: {
 				DisplayName: Progressive Fishing Rod
-				Tooltip: ""
-			}
-
-			Empress: {
-				DisplayName: Empress
-				Tooltip: ""
+				Tooltip:
+					'''
+					Does not consume bait
+					Can fish in lava
+					Gains fishing power and extra lines from bestiary boss progress
+					Bonus fishing power: {0}
+					Bonus fishing lines: {1}
+					[c/55FF55:Left click casts and enables auto-fishing; left click again reels in and disables it]
+					'''
 			}
 
 			BlinkBlade: {
@@ -27,59 +44,21 @@ Mods: {
 					Every {maxKill} kills, increases current damage by {rate}% (min +1)
 					[c/AAAAFF:Kill Progress]: {kill}/{maxKill}
 					[c/FFD700:Damage Bonus]: +{bonus}
-					[c/AAAAAA:Ctrl+LMB to open config]
+					[c/AAAAAA:Ctrl+Middle click opens the config panel]
 					'''
 			}
 		}
 
 		DamageClasses.LifePercentDamage.DisplayName: Life Percent Damage
-
-		Keybinds: {
-			ItemInteractions.DisplayName: Item Interactions
-			ItemInteractions2.DisplayName: Item Interactions2
-		}
+		Keybinds.ItemInteractions.DisplayName: Item Interactions
 
 		Configs: {
-			LifePercentConfig: {
-				DisplayName: Life Percent Config
-
-				Headers: {
-					伤害设置: 伤害设置 Header
-					恢复设置: 恢复设置 Header
-					其他设置: 其他设置 Header
-				}
-
-				DamagePercentage: {
-					Label: 伤害百分比
-					Tooltip: 每击杀一个敌人增加的伤害百分比
-				}
-
-				RevertPercentage: {
-					Label: 恢复百分比
-					Tooltip: 每次恢复的生命百分比
-				}
-
-				MaxKillCount: {
-					Label: 最大击杀数
-					Tooltip: 达到此击杀数后停止计数
-				}
-			}
-
-			MyModConfig: {
-				DisplayName: My Mod Config
-
-				PullingDelay: {
-					Label: Pulling Delay
-					Tooltip: ""
-				}
-			}
-
 			ClientConfig: {
 				DisplayName: Client Config
 
 				PullingDelay: {
 					Label: Pulling Delay
-					Tooltip: ""
+					Tooltip: Set to -1 to disable auto-fishing
 				}
 			}
 
@@ -88,26 +67,48 @@ Mods: {
 
 				MaximumNumberOfFishingLines: {
 					Label: Maximum Number Of Fishing Lines
-					Tooltip: ""
+					Tooltip: Extra fishing lines granted at full bestiary completion
 				}
 
 				MaximumFishingCapacity: {
 					Label: Maximum Fishing Capacity
-					Tooltip: ""
+					Tooltip: Extra fishing power granted at full bestiary completion
 				}
 			}
 		}
 
 		Buffs: {
 			BlinkBladeBuff: {
-				DisplayName: Blink Blade Buff
-				Description: Mods.KillYou3000.Buffs.BlinkBladeBuff.Description
+				DisplayName: Blink Blade
+				Description: The Blink Blade fights for you
 			}
 		}
 
 		Projectiles: {
-			BlinkBladeMinion.DisplayName: Blink Blade Minion
+			BlinkBladeMinion.DisplayName: Blink Blade
 			BlinkBladeExplosion.DisplayName: Blink Blade Explosion
+		}
+
+		UI: {
+			SaveAndClose: Save and close
+			ToggleOn: "[c/55FF55:On]"
+			ToggleOff: "[c/FF5555:Off]"
+			LifeBonusGained: Accessory life bonus +{0}
+			BladeGrew: Weapon grew! Damage +{0}
+
+			ItemConfigTitles: {
+				LifePercentAccessory: Life Percent Accessory Config
+				BlinkBlade: Blink Blade Config
+			}
+
+			Labels: {
+				DamagePercentage: Damage percentage (%)
+				RevertPercentage: Restore percentage (%)
+				MaxKillCount: Growth threshold (kills)
+				GrowthPercentage: Growth percentage (%)
+				GrowthThreshold: Growth threshold (kills)
+				ExplosionRadius: Explosion radius (pixels)
+			}
 		}
 	}
 }

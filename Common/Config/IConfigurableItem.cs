@@ -8,12 +8,12 @@ namespace KillYou3000.Common.Config
     /// </summary>
     public interface IConfigurableItem
     {
-        /// <summary>物品显示名称（用于 UI 标题）</summary>
+        /// <summary>物品配置面板标题（已本地化）</summary>
         string ConfigTitle { get; }
-        
+
         /// <summary>获取所有配置字段</summary>
         List<ConfigField> GetConfigFields();
-        
+
         /// <summary>配置改变时的回调（用于多人游戏同步）</summary>
         void OnConfigChanged();
     }
@@ -23,20 +23,36 @@ namespace KillYou3000.Common.Config
     /// </summary>
     public class ConfigField
     {
-        /// <summary>字段标签（显示在 UI 中）</summary>
+        /// <summary>字段标签（已本地化的显示文本）</summary>
         public string Label;
-        
-        /// <summary>字段唯一标识（用于网络同步）</summary>
+
+        /// <summary>字段唯一标识（用于网络同步/调试）</summary>
         public string Key;
-        
+
         /// <summary>字段类型（double/int/bool）</summary>
         public ConfigFieldType FieldType;
-        
+
         /// <summary>当前值</summary>
         public object Value;
-        
+
+        /// <summary>允许的最小值（包含）</summary>
+        public double Min = double.NegativeInfinity;
+
+        /// <summary>允许的最大值（包含）</summary>
+        public double Max = double.PositiveInfinity;
+
+        /// <summary>数值步进（▲▼ 按钮与 ↑↓ 方向键）</summary>
+        public double Step = 1d;
+
         /// <summary>值改变时的回调</summary>
         public Action<object> OnChange;
+
+        /// <summary>把任意数值夹到本字段的合法区间内。</summary>
+        public double Clamp(double value)
+        {
+            if (!double.IsFinite(value)) return Min;
+            return Math.Clamp(value, Min, Max);
+        }
     }
 
     /// <summary>
